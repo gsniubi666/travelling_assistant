@@ -31,7 +31,7 @@ public class LLMutils {
                 .build();
     }
 
-    // 旅游推荐接口
+    // 旅游推荐接口..
     public String chat(String systemPrompt, String userPrompt) {
         String requestBody = buildRequestBody(systemPrompt, userPrompt, false);
 //        System.out.println(requestBody);
