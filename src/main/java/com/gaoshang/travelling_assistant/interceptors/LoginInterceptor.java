@@ -46,6 +46,11 @@ public class LoginInterceptor implements HandlerInterceptor {
     }
 
     @Override
+    //拦截器链倒序（先进后出）
+    /**
+     * `postHandle` 异常了，`afterCompletion` 照样执行（只要 `preHandle=true`）
+     * preHandle → Controller → postHandle（正常才走）→ 渲染视图/写响应 → afterCompletion（放行过就一定走）
+     */
     public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception ex) throws Exception {
         //清空ThreadLocal中的数据
         ThreadLocalUtil.remove();

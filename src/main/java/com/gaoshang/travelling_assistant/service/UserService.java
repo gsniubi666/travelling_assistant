@@ -67,7 +67,8 @@ public class UserService {
     }
 
     public UserVO getCurrentUser() {
-        Long userId = ThreadLocalUtil.get();
+        Map<String, Object> claims = ThreadLocalUtil.get();
+        Long userId = Long.valueOf(claims.get("id").toString());
         User user = userMapper.selectById(userId);
         if (user == null) {
             throw new RuntimeException("用户不存在");
@@ -76,7 +77,8 @@ public class UserService {
     }
 
     public UserVO updateAvatar(String avatarUrl) {
-        Long userId = ThreadLocalUtil.get();
+        Map<String, Object> claims = ThreadLocalUtil.get();
+        Long userId = Long.valueOf(claims.get("id").toString());
         User user = new User();
         user.setId(userId);
         user.setAvatar(avatarUrl);

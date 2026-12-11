@@ -1,26 +1,41 @@
 <template>
   <div class="profile-page">
     <!-- 1.顶部导航栏 -->
-    <van-nav-bar title="我的" left-arrow fixed placeholder />
+    <van-nav-bar title="我的" left-arrow fixed placeholder @click-left="router.back()" />
 
     <!-- 2.顶部用户信息卡片 -->
-    <div class="user-card">
-<!--    Vant 提供了 <van-uploader> 支持自定义上传区域-->
-      <van-uploader :after-read="onAfterRead" accept="image/*">
-        <van-image
+    <div class="user-card" @click="handleCardClick">
+      <div @click.stop>
+        <van-uploader
+          :after-read="onAfterRead"
+          :before-read="onBeforeRead"
+          accept="image/*"
+          :disabled="!userStore.isLogin"
+        >
+          <van-image
             round
             width="68"
             height="68"
             fit="cover"
-            :src="avatarUrl"
+            :src="userStore.avatarUrl"
             class="user-avatar"
-        />
-      </van-uploader>
+          />
+        </van-uploader>
+      </div>
       <div class="user-info">
-        <h2 class="user-name">游客</h2>
-        <p class="user-desc">欢迎使用智能旅游助手</p>
+        <h2 class="user-name">
+          {{ userStore.isLogin ? userStore.displayName : '游客（点击登录）' }}
+        </h2>
+        <p class="user-desc">
+          {{
+            userStore.isLogin
+              ? `@${userStore.userInfo?.username || ''} · 点击头像可更换`
+              : '登录体验完整智能旅游助手服务'
+          }}
+        </p>
       </div>
     </div>
+
     <!-- 3.我的服务 -->
     <div class="menu-section">
       <div class="section-title">我的服务</div>
@@ -30,6 +45,7 @@
         <van-cell title="设置" is-link />
       </van-cell-group>
     </div>
+
     <!-- 4.关于 -->
     <div class="menu-section">
       <div class="section-title">关于</div>
@@ -38,17 +54,124 @@
         <van-cell title="版本信息" value="v1.0.0" />
       </van-cell-group>
     </div>
+
+    <!-- 5.登录 / 退出登录按钮 -->
+    <div class="action-section">
+      <van-button
+        v-if="userStore.isLogin"
+        block
+        round
+        plain
+        type="danger"
+        @click="handleLogout"
+      >
+        退出登录
+      </van-button>
+      <van-button
+        v-else
+        block
+        round
+        type="primary"
+        class="login-btn"
+        @click="goLogin"
+      >
+        登录 / 注册
+      </van-button>
+    </div>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
-const avatarUrl = ref('https://fastly.jsdelivr.net/npm/@vant/assets/cat.jpeg')
-function onAfterRead(file) {
-  // file.content 是 Vant 自动生成的本地预览 Base64 地址
-  // 后续接后端时，在这里把 file.file 上传给接口即可
-  avatarUrl.value = file.content
+import { onMounted } from 'vue'
+import { useRouter } from 'vue-router'
+import {
+  closeToast,
+  showConfirmDialog,
+  showLoadingToast,
+  showSuccessToast,
+  showToast,
+} from 'vant'
+import { uploadFileApi } from '../components/api/file'
+import { getUserInfoApi, updateAvatarApi } from '../components/api/user'
+import { useUserStore } from '../stores/user'
+
+const router = useRouter()
+const userStore = useUserStore()
+
+function goLogin() {
+  router.push({
+    path: '/login',
+    query: { redirect: '/profile' },
+  })
 }
+
+function handleCardClick() {
+  if (!userStore.isLogin) {
+    goLogin()
+  }
+}
+
+function onBeforeRead(file) {
+  if (!userStore.isLogin) {
+    showToast('请先登录后再更换头像')
+    goLogin()
+    return false
+  }
+  const target = Array.isArray(file) ? file[0] : file
+  if (target && target.size > 5 * 1024 * 1024) {
+    showToast('图片大小不能超过 5MB')
+    return false
+  }
+  return true
+}
+
+async function onAfterRead(item) {
+  const file = Array.isArray(item) ? item[0]?.file : item?.file
+  if (!file) return
+
+  showLoadingToast({
+    message: '头像上传中...',
+    forbidClick: true,
+    duration: 0,
+  })
+
+  try {
+    const url = await uploadFileApi(file)
+    const updatedUser = await updateAvatarApi(url)
+    userStore.setUserInfo(updatedUser)
+    closeToast()
+    showSuccessToast('头像更新成功')
+  } catch {
+    closeToast()
+  }
+}
+
+async function syncUserInfo() {
+  if (!userStore.isLogin) return
+  try {
+    const res = await getUserInfoApi()
+    userStore.setUserInfo(res)
+  } catch {
+    // 401 等异常已在 request.js 中统一处理
+  }
+}
+
+async function handleLogout() {
+  try {
+    await showConfirmDialog({
+      title: '提示',
+      message: '确定要退出当前账号吗？',
+    })
+    userStore.logout()
+    showSuccessToast('已退出登录')
+  } catch {
+    // 用户取消
+  }
+}
+
+onMounted(() => {
+  syncUserInfo()
+})
 </script>
 
 <style scoped>
@@ -56,9 +179,10 @@ function onAfterRead(file) {
   min-height: 100vh;
   background-color: #ffffff;
   text-align: left;
-  padding-bottom: 60px;
+  padding-bottom: 76px;
   box-sizing: border-box;
 }
+
 .user-card {
   display: flex;
   align-items: center;
@@ -86,6 +210,7 @@ function onAfterRead(file) {
   font-size: 13px;
   color: rgba(255, 255, 255, 0.9);
 }
+
 .menu-section {
   padding: 20px 16px 0;
 }
@@ -101,5 +226,14 @@ function onAfterRead(file) {
   padding: 14px 4px;
   font-size: 15px;
   color: #323233;
+}
+
+.action-section {
+  padding: 28px 16px 12px;
+}
+
+.login-btn {
+  background-color: #4688f1;
+  border-color: #4688f1;
 }
 </style>

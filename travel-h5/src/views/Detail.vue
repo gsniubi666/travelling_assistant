@@ -169,7 +169,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { post } from '../utils/request'
+import { recommendTravelApi } from '../components/api/travel'
 
 const route = useRoute()
 const router = useRouter()
@@ -296,7 +296,7 @@ async function fetchRecommend() {
   errorMsg.value = ''
 
   try {
-    const res = await post('/api/travel/recommend', {
+    const res = await recommendTravelApi({
       city: city.value,
       days: days.value,
       budget: budget.value,

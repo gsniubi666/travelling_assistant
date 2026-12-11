@@ -94,7 +94,7 @@
 <script setup>
 import { nextTick, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { fetchStream } from '../utils/request'
+import { chatTravelStreamApi } from '../components/api/travel'
 
 const router = useRouter()
 
@@ -150,10 +150,7 @@ async function handleSend() {
   abortController = new AbortController()
   let aiMessage = null
 
-  await fetchStream(
-    '/api/travel/chat',
-    { message: text },
-    {
+  await chatTravelStreamApi(text, {
       signal: abortController.signal,
       onChunk(chunk) {
         if (!aiMessage) {
@@ -186,8 +183,7 @@ async function handleSend() {
         }
         scrollToBottom()
       },
-    }
-  )
+    })
 
   abortController = null
 }
