@@ -55,15 +55,18 @@ public class LLMutils {
     }
 
     // 模型返回数据处理
+    //用 Jackson 把大模型返回的 JSON 字符串解析成“树状结构”，并安全地取出里面的 choices 字段
     private String extractContent(String responseBody) throws IOException {
         JsonNode root = objectMapper.readTree(responseBody);
+        //从根节点root里按按字段名 "choices" 找到对应的子节点，找不到不会返回null，而是返回一个安全的 MissingNode
         JsonNode choices = root.path("choices");
+        //一层层取出 choices[0].message.content 里的真实文本内容
         if (choices.isArray() && choices.size() > 0) {
             return choices.get(0).path("message").path("content").asText();
         }
         return "";
     }
-
+    //拼接成符合 OpenAI 接口规范的 JSON 请求体
     public String buildRequestBody(String systemPrompt, String userPrompt, Boolean stream) {
         StringBuilder str = new StringBuilder();
         str.append("{");
@@ -81,6 +84,7 @@ public class LLMutils {
     }
 
     // JSON字符串转义方法
+    //作用：把用户输入里的反斜杠 \、双引号 "、换行 \n、回车 \r、制表符 \t 转义掉，防止直接拼 JSON 字符串时破坏格式导致请求报错
     private String escapeJson(String text) {
         if (text == null) {
             return "";
@@ -92,6 +96,11 @@ public class LLMutils {
                 .replace("\t", "\\t");      // 转义制表符
     }
 
+    /**
+     *向大模型发送流式请求（stream = true），用 BufferedReader 一行行读取模型吐出的 SSE 数据（data: ...），
+     * 每读到一段文字就立刻通过 callback.accept(content) 回调给调用方（TravelService 里再通过 SseEmitter 推给前端），
+     * 读到 [DONE] 结束，最后也会返回拼接好的完整文本
+     */
     public String chatStream(String systemPrompt, String userPrompt, Consumer<String> callback) throws IOException {
         String requestBody = buildRequestBody(systemPrompt, userPrompt, true);
         // 创建请求
@@ -133,11 +142,13 @@ public class LLMutils {
     }
 
     // 大模型返回对话流数据处理函数
+    //流式接口（chatStream）返回的是增量片段，路径是 choices[0].delta.content（delta 就是“增量”的意思）
     private String parseStreamContent(String data) {
         try {
             JsonNode root = objectMapper.readTree(data);
             JsonNode choices = root.path("choices");
             if (choices.isArray() && choices.size() > 0) {
+                //提取大模型流式响应时这一小步新生成的增量数据
                 JsonNode delta = choices.get(0).path("delta");
                 return delta.path("content").asText("");
             }

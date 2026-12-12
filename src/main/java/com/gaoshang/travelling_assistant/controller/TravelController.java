@@ -35,8 +35,11 @@ public class TravelController {
         return Result.ok(travelRecommendVO);
     }
     //`produces = "text/event-stream"` 告诉 Spring MVC，这个接口返回的响应数据类型是 SSE（Server-Sent Events）流式文本
+    //Spring 收到它后不会马上关闭连接，而是保持一条最长 180 秒（3 分钟）的 HTTP 长连接
     @PostMapping(value ="/chat", produces = "text/event-stream")
     public SseEmitter chat(@Valid @RequestBody ChatRequestDTO chatRequestDTO) {
+        //建立长连接 → 子线程调用 LLMutils.chatStream 阻塞读取大模型流 → 大模型每吐出一段字就触发 回调函数
+        // → emitter.send 把 StreamChunkVO 实时推给前端 fetch 的 ReadableStream → 全部读完推 StreamDoneVO 并 complete() 关闭连接
         return travelService.chat(chatRequestDTO.getMessage());
     }
 }

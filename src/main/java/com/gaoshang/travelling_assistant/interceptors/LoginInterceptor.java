@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 @Component
 public class LoginInterceptor implements HandlerInterceptor {
@@ -35,6 +36,11 @@ public class LoginInterceptor implements HandlerInterceptor {
 
             //把业务数据存储到ThreadLocal中
             ThreadLocalUtil.set(claims);
+            //只有剩余时间不足20分钟，才刷新token的过期时间,防止用户操作频繁，每次请求都去写一次redis
+            Long ttl = stringRedisTemplate.getExpire(token, TimeUnit.MINUTES);
+            if (ttl != null && ttl > 0 && ttl < 20) {
+                stringRedisTemplate.expire(token, 1, TimeUnit.HOURS);
+            }
             //放行
             return true;
         } catch (Exception e) {

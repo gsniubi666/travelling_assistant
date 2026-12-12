@@ -157,11 +157,18 @@ public class TravelService {
         SseEmitter emitter = new SseEmitter(180000L);
 
         // 发送的处理逻辑
+        /*
+        1.如果只在主线程里调用 chatStream，代码会一直卡在 chatStream 里出不来，return emitter 根本执行不到，也就无法实现“边生成边推送
+        2.避免占死Tomcat请求线程：Tomcat 用来接收 HTTP 请求的线程池大小是有限的。把耗时的“等大模型 + 读流”放到异步子线程里，
+            Tomcat主线程把 emitter 返回后就立刻被释放去处理别人的请求了，不会因为几十个用户同时聊天就把服务器线程耗尽
+         */
+
         new Thread(() -> {
             try {
                 String systemPrompt = "你是一个友好的旅游助手，请用中文回答用户关于旅游的问题。";
 
                 Consumer<String> callback = content -> {
+                    //只要传给我一段文字 content，我就把它包成 {"type":"chunk","content":"..."} 推给前端
                     try {
                        String json = objectMapper.writeValueAsString(StreamChunkVO.of(content));
                        emitter.send(SseEmitter.event().data(json));
@@ -173,7 +180,7 @@ public class TravelService {
                 // 发送完成
                 String doneJson = objectMapper.writeValueAsString(StreamDoneVO.of());
                 emitter.send(SseEmitter.event().data(doneJson));
-                emitter.complete();
+                emitter.complete();//连接才正式关闭
             }
             catch (Exception e) {
                 try {

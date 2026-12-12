@@ -19,3 +19,7 @@ export function getUserInfoApi() {
 export function updateAvatarApi(avatar) {
   return request.put('/api/user/avatar', { avatar })
 }
+// 退出登录
+export function logoutApi() {
+  return request.post('/api/user/logout')
+}

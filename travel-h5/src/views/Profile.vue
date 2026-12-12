@@ -1,7 +1,7 @@
 <template>
   <div class="profile-page">
     <!-- 1.顶部导航栏 -->
-    <van-nav-bar title="我的" left-arrow fixed placeholder @click-left="router.back()" />
+    <van-nav-bar title="我的" left-arrow fixed placeholder @click-left="handleBack" />
 
     <!-- 2.顶部用户信息卡片 -->
     <div class="user-card" @click="handleCardClick">
@@ -92,11 +92,19 @@ import {
   showToast,
 } from 'vant'
 import { uploadFileApi } from '../components/api/file'
-import { getUserInfoApi, updateAvatarApi } from '../components/api/user'
+import { getUserInfoApi, updateAvatarApi, logoutApi } from '../components/api/user'
 import { useUserStore } from '../stores/user'
 
 const router = useRouter()
 const userStore = useUserStore()
+
+function handleBack() {
+  if (window.history.state?.back) {
+    router.back()
+  } else {
+    router.replace('/')
+  }
+}
 
 function goLogin() {
   router.push({
@@ -162,10 +170,17 @@ async function handleLogout() {
       title: '提示',
       message: '确定要退出当前账号吗？',
     })
+  } catch {
+    return // 用户点击“取消”，直接结束
+  }
+
+  try {
+    await logoutApi()
+  } catch {
+    // 即使后端请求失败，也继续执行 finally 清理前端状态
+  } finally {
     userStore.logout()
     showSuccessToast('已退出登录')
-  } catch {
-    // 用户取消
   }
 }
 

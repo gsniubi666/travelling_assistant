@@ -9,6 +9,7 @@ import com.gaoshang.travelling_assistant.vo.Result;
 import com.gaoshang.travelling_assistant.vo.UserVO;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -16,6 +17,7 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class UserController {
     private final UserService userService;
+    private final StringRedisTemplate stringRedisTemplate;
 
     @PostMapping("/register")
     public Result<Void> register(@Valid @RequestBody RegisterDTO dto) {
@@ -36,5 +38,10 @@ public class UserController {
     @PutMapping("/avatar")
     public Result<UserVO> updateAvatar(@Valid @RequestBody AvatarDTO dto) {
         return Result.ok(userService.updateAvatar(dto.getAvatar()));
+    }
+    @PostMapping("/logout")
+    public Result<Void> logout(@RequestHeader("Authorization") String token) {
+        stringRedisTemplate.delete(token);
+        return Result.ok();
     }
 }

@@ -7,7 +7,7 @@
       left-arrow
       fixed
       placeholder
-      @click-left="router.back()"
+      @click-left="handleBack"
     />
 
     <!-- 加载中状态 -->
@@ -279,6 +279,14 @@ function getPeriodClass(period) {
   if (period.includes('下') || period.includes('午')) return 'period-afternoon'
   if (period.includes('晚') || period.includes('夜')) return 'period-evening'
   return 'period-morning'
+}
+
+function handleBack() {
+  if (window.history.state?.back) {
+    router.back()
+  } else {
+    router.replace('/')
+  }
 }
 
 function goToChat() {

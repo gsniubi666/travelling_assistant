@@ -98,11 +98,17 @@ import { chatTravelStreamApi } from '../components/api/travel'
 
 const router = useRouter()
 
+// 底部输入框双向绑定的用户输入文本
 const inputText = ref('')
+// 对话消息列表，每项格式为 { id, role: 'user' | 'assistant', content }
 const messages = ref([])
+// 是否正在等待 AI 返回首段内容（控制「AI 正在思考中...」转圈提示，收到首字即关闭）
 const thinking = ref(false)
+// AI 是否正在完整回复中（从发送到流结束全程为 true，用于禁用输入和发送按钮防重复提交）
 const isReplying = ref(false)
+// 中间对话内容区的 DOM 容器引用，用于每次发消息/收回复后自动滚到底部
 const chatBodyRef = ref(null)
+// 请求中断控制器实例，用于在组件卸载或离开页面时主动断开正在进行的 SSE 流连接
 let abortController = null
 
 const faqList = [
@@ -112,29 +118,47 @@ const faqList = [
   '如何选择旅行保险?',
 ]
 
+/**
+ * 点击顶部导航栏左侧「返回」按钮，回到上一页
+ */
 function onClickLeft() {
-  router.back()
+  if (window.history.state?.back) {
+    router.back()
+  } else {
+    router.replace('/')
+  }
 }
 
+/**
+ * 等待 DOM 更新后，将对话内容区自动滚动到最底部以显示最新消息
+ */
 async function scrollToBottom() {
   await nextTick()
   if (chatBodyRef.value) {
+    //把滚动条直接拉到最底
     chatBodyRef.value.scrollTop = chatBodyRef.value.scrollHeight
   }
 }
 
+/**
+ * 点击空状态下的常见问题标签，自动填入问题并立即发送
+ * @param {string} question 选中的常见问题文本
+ */
 function handleSelectFaq(question) {
   if (isReplying.value) return
   inputText.value = question
   handleSend()
 }
 
+/**
+ * 发送用户消息并发起 POST /api/travel/chat SSE 流式请求，实时渲染 AI 回复
+ */
 async function handleSend() {
   const text = inputText.value.trim()
   if (!text || isReplying.value) return
 
   // 1. 插入用户提问
-  messages.value.push({
+  messages.value.push({ //往数组里追加一条元素
     id: Date.now(),
     role: 'user',
     content: text,
@@ -150,8 +174,13 @@ async function handleSend() {
   abortController = new AbortController()
   let aiMessage = null
 
+  // 为什么用fetch，而不用axios
+  // 浏览器端 axios 底层默认是 XHR，不适`原生ReadableStream` 合逐块消费流；原生 EventSource 又只支持 GET，无法 POST 传 { message }。
   await chatTravelStreamApi(text, {
       signal: abortController.signal,
+      /**
+       * 接收到流式片段时的回调：关闭思考状态，创建或追加 AI 气泡内容
+       */
       onChunk(chunk) {
         if (!aiMessage) {
           // 收到首段内容时关闭「思考中」，创建 AI 消息气泡
@@ -166,11 +195,17 @@ async function handleSend() {
         aiMessage.content += chunk
         scrollToBottom()
       },
+      /**
+       * 流式输出正常结束时的回调：关闭加载态并解锁输入
+       */
       onDone() {
         thinking.value = false
         isReplying.value = false
         scrollToBottom()
       },
+      /**
+       * 流式请求发生异常时的回调：恢复输入状态并在无内容时提示错误
+       */
       onError(err) {
         thinking.value = false
         isReplying.value = false
@@ -188,6 +223,7 @@ async function handleSend() {
   abortController = null
 }
 
+// 组件卸载（如离开对话页）时主动中断未完成的 SSE 请求，避免资源浪费
 onUnmounted(() => {
   abortController?.abort()
 })
