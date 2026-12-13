@@ -16,9 +16,6 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 public class TravelController {
     private final TravelService travelService;
 
-//    public TravelController(TravelService travelService) {
-//        this.travelService = travelService;
-//    }
 
     @GetMapping("/hello")
     public Result<String> hello () {
