@@ -5,9 +5,11 @@
       title="AI 旅游助手"
       left-text="返回"
       left-arrow
+      :right-text="messages.length > 0 && !isReplying ? '清空' : ''"
       fixed
       placeholder
       @click-left="onClickLeft"
+      @click-right="handleClear"
     />
 
     <!-- 中间对话内容区 -->
@@ -77,12 +79,27 @@
           :disabled="isReplying"
           @keyup.enter="handleSend"
         />
+        <!-- 正在回复时显示停止按钮 -->
+        <button
+            v-if="isReplying"
+            type="button"
+            class="stop-btn"
+            aria-label="停止回答"
+            @click="handleStop"
+        >
+          <span class="stop-ring">
+            <span class="stop-square"></span>
+          </span>
+        </button>
+
+        <!-- 空闲时显示发送按钮 -->
         <van-button
-          type="primary"
-          size="small"
-          class="send-btn"
-          :disabled="!inputText.trim() || isReplying"
-          @click="handleSend"
+            v-else
+            type="primary"
+            size="small"
+            class="send-btn"
+            :disabled="!inputText.trim()"
+            @click="handleSend"
         >
           发送
         </van-button>
@@ -92,24 +109,22 @@
 </template>
 
 <script setup>
-import { nextTick, onUnmounted, reactive, ref } from 'vue'
+import { nextTick, onActivated, onMounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
-import { chatTravelStreamApi } from '../components/api/travel'
+import { showConfirmDialog } from 'vant'
+import { useChatStore } from '../stores/chat'
+
+defineOptions({ name: 'Chat' })
 
 const router = useRouter()
+const chatStore = useChatStore()
+const { messages, thinking, isReplying } = storeToRefs(chatStore)
 
 // 底部输入框双向绑定的用户输入文本
 const inputText = ref('')
-// 对话消息列表，每项格式为 { id, role: 'user' | 'assistant', content }
-const messages = ref([])
-// 是否正在等待 AI 返回首段内容（控制「AI 正在思考中...」转圈提示，收到首字即关闭）
-const thinking = ref(false)
-// AI 是否正在完整回复中（从发送到流结束全程为 true，用于禁用输入和发送按钮防重复提交）
-const isReplying = ref(false)
 // 中间对话内容区的 DOM 容器引用，用于每次发消息/收回复后自动滚到底部
 const chatBodyRef = ref(null)
-// 请求中断控制器实例，用于在组件卸载或离开页面时主动断开正在进行的 SSE 流连接
-let abortController = null
 
 const faqList = [
   '北京有哪些必去的景点?',
@@ -129,13 +144,25 @@ function onClickLeft() {
   }
 }
 
+async function handleClear() {
+  if (messages.value.length === 0 || isReplying.value) return
+  try {
+    await showConfirmDialog({
+      title: '提示',
+      message: '确定要清空本次对话吗？',
+    })
+    chatStore.clearMessages()
+  } catch {
+    // 用户点击取消，不做处理
+  }
+}
+
 /**
  * 等待 DOM 更新后，将对话内容区自动滚动到最底部以显示最新消息
  */
 async function scrollToBottom() {
   await nextTick()
   if (chatBodyRef.value) {
-    //把滚动条直接拉到最底
     chatBodyRef.value.scrollTop = chatBodyRef.value.scrollHeight
   }
 }
@@ -151,81 +178,43 @@ function handleSelectFaq(question) {
 }
 
 /**
+ * 手动停止 AI 流式回答：中断 fetch 请求并重置思考/回复状态
+ */
+function handleStop() {
+  chatStore.stopReply()
+}
+
+/**
  * 发送用户消息并发起 POST /api/travel/chat SSE 流式请求，实时渲染 AI 回复
  */
 async function handleSend() {
   const text = inputText.value.trim()
   if (!text || isReplying.value) return
-
-  // 1. 插入用户提问
-  messages.value.push({ //往数组里追加一条元素
-    id: Date.now(),
-    role: 'user',
-    content: text,
-  })
   inputText.value = ''
-
-  // 2. 开启「AI 正在思考中...」并锁定发送
-  thinking.value = true
-  isReplying.value = true
-  await scrollToBottom()
-
-  // 3. 发起 POST /api/travel/chat SSE 流式请求
-  abortController = new AbortController()
-  let aiMessage = null
-
-  // 为什么用fetch，而不用axios
-  // 浏览器端 axios 底层默认是 XHR，不适`原生ReadableStream` 合逐块消费流；原生 EventSource 又只支持 GET，无法 POST 传 { message }。
-  await chatTravelStreamApi(text, {
-      signal: abortController.signal,
-      /**
-       * 接收到流式片段时的回调：关闭思考状态，创建或追加 AI 气泡内容
-       */
-      onChunk(chunk) {
-        if (!aiMessage) {
-          // 收到首段内容时关闭「思考中」，创建 AI 消息气泡
-          thinking.value = false
-          aiMessage = reactive({
-            id: Date.now() + 1,
-            role: 'assistant',
-            content: '',
-          })
-          messages.value.push(aiMessage)
-        }
-        aiMessage.content += chunk
-        scrollToBottom()
-      },
-      /**
-       * 流式输出正常结束时的回调：关闭加载态并解锁输入
-       */
-      onDone() {
-        thinking.value = false
-        isReplying.value = false
-        scrollToBottom()
-      },
-      /**
-       * 流式请求发生异常时的回调：恢复输入状态并在无内容时提示错误
-       */
-      onError(err) {
-        thinking.value = false
-        isReplying.value = false
-        if (!aiMessage) {
-          messages.value.push({
-            id: Date.now() + 1,
-            role: 'assistant',
-            content: `抱歉，回复失败：${err?.message || '请稍后重试'}`,
-          })
-        }
-        scrollToBottom()
-      },
-    })
-
-  abortController = null
+  await chatStore.sendMessage(text)
 }
 
-// 组件卸载（如离开对话页）时主动中断未完成的 SSE 请求，避免资源浪费
-onUnmounted(() => {
-  abortController?.abort()
+watch(
+  () => [
+    messages.value.length,
+    messages.value[messages.value.length - 1]?.content,
+    thinking.value,
+  ],
+  () => {
+    scrollToBottom()
+  }
+)
+
+onMounted(() => {
+  if (messages.value.length > 0 || thinking.value) {
+    scrollToBottom()
+  }
+})
+
+onActivated(() => {
+  if (messages.value.length > 0 || thinking.value) {
+    scrollToBottom()
+  }
 })
 </script>
 
@@ -407,5 +396,40 @@ onUnmounted(() => {
   font-size: 13px;
   background-color: #4688f1;
   border-color: #4688f1;
+}
+.stop-btn {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background-color: #f0f1f3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.stop-btn:active {
+  background-color: #e5e6eb;
+}
+
+.stop-ring {
+  width: 20px;
+  height: 20px;
+  border: 1.8px solid #1d2129;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+.stop-square {
+  width: 7px;
+  height: 7px;
+  border-radius: 1.5px;
+  background-color: #1d2129;
 }
 </style>

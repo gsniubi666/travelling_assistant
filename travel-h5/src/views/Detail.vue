@@ -313,7 +313,11 @@ async function fetchRecommend() {
       if (res.rawResponse) {
         recommendData.value = res.rawResponse
       } else {
-        errorMsg.value = res.error || '获取行程推荐失败'
+        const warningText =
+            Array.isArray(res.warnings) && res.warnings.length > 0
+                ? res.warnings.join('\n')
+                : ''
+        errorMsg.value = res.error || warningText || '获取行程推荐失败'
       }
       return
     }
@@ -359,6 +363,17 @@ onMounted(() => {
 .state-wrapper {
   padding: 120px 16px 40px;
   text-align: center;
+}
+.state-wrapper {
+  padding: 80px 16px 40px;
+  text-align: center;
+}
+
+.state-wrapper :deep(.van-empty__description) {
+  padding: 0 16px;
+  text-align: left;
+  line-height: 1.6;
+  white-space: pre-wrap;
 }
 
 .detail-content {
