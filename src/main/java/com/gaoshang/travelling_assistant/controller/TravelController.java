@@ -1,5 +1,6 @@
 package com.gaoshang.travelling_assistant.controller;
 
+import com.gaoshang.travelling_assistant.service.ChatHistoryService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import com.gaoshang.travelling_assistant.dto.ChatRequestDTO;
@@ -15,6 +16,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @RequiredArgsConstructor
 public class TravelController {
     private final TravelService travelService;
+    private final ChatHistoryService chatHistoryService;
 
 
     @GetMapping("/hello")
@@ -37,6 +39,8 @@ public class TravelController {
     public SseEmitter chat(@Valid @RequestBody ChatRequestDTO chatRequestDTO) {
         //建立长连接 → 子线程调用 LLMutils.chatStream 阻塞读取大模型流 → 大模型每吐出一段字就触发 回调函数
         // → emitter.send 把 StreamChunkVO 实时推给前端 fetch 的 ReadableStream → 全部读完推 StreamDoneVO 并 complete() 关闭连接
-        return travelService.chat(chatRequestDTO.getMessage());
+        Long userId = chatHistoryService.getCurrentUserId();
+        //ThreadLocal不能跨线程，每个线程拿到的是自己线程里独立的副本
+        return travelService.chat(userId, chatRequestDTO.getSessionId(),chatRequestDTO.getMessage());
     }
 }

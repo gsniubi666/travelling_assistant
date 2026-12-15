@@ -2,34 +2,61 @@
   <div class="chat-page">
     <!-- 顶部导航栏 -->
     <van-nav-bar
-      title="AI 旅游助手"
-      left-text="返回"
-      left-arrow
-      :right-text="messages.length > 0 && !isReplying ? '清空' : ''"
-      fixed
-      placeholder
-      @click-left="onClickLeft"
-      @click-right="handleClear"
-    />
+        title="AI 旅游助手"
+        left-text="返回"
+        left-arrow
+        fixed
+        placeholder
+        @click-left="onClickLeft"
+    >
+      <template #right>
+        <span
+            v-if="messages.length > 0 && !isReplying"
+            class="nav-new-chat"
+            @click="handleNewChat"
+        >
+          <van-icon name="add-o"/>
+          新对话
+        </span>
+      </template>
+    </van-nav-bar>
 
     <!-- 中间对话内容区 -->
     <div ref="chatBodyRef" class="chat-body">
-      <!-- 空状态 + 常见问题 -->
+      <!-- 空状态 + 常见问题 & 猜你想问 -->
       <div v-if="messages.length === 0 && !thinking" class="empty-wrapper">
-        <van-empty description="开始和 AI 助手对话吧!" />
+        <van-empty description="开始和 AI 助手对话吧!"/>
 
         <div class="faq-section">
           <p class="faq-title">常见问题</p>
           <div class="faq-list">
             <van-tag
-              v-for="item in faqList"
-              :key="item"
-              mark
-              size="large"
-              color="#969799"
-              text-color="#ffffff"
-              class="faq-tag"
-              @click="handleSelectFaq(item)"
+                v-for="item in faqList"
+                :key="item"
+                mark
+                size="large"
+                color="#969799"
+                text-color="#ffffff"
+                class="faq-tag"
+                @click="handleSelectFaq(item)"
+            >
+              {{ item }}
+            </van-tag>
+          </div>
+        </div>
+
+        <div class="faq-section hot-faq-section">
+          <p class="faq-title">猜你想问 · 季节热榜</p>
+          <div class="faq-list">
+            <van-tag
+                v-for="item in seasonHotList"
+                :key="item"
+                mark
+                size="large"
+                color="#e8f3ff"
+                text-color="#4688f1"
+                class="faq-tag"
+                @click="handleSelectFaq(item)"
             >
               {{ item }}
             </van-tag>
@@ -40,13 +67,13 @@
       <!-- 一问一答消息列表 -->
       <div v-else class="message-list">
         <div
-          v-for="msg in messages"
-          :key="msg.id"
-          class="message-row"
-          :class="msg.role"
+            v-for="msg in messages"
+            :key="msg.id"
+            class="message-row"
+            :class="msg.role"
         >
           <div class="avatar" :class="msg.role">
-            <van-icon :name="msg.role === 'user' ? 'user-o' : 'service-o'" />
+            <van-icon :name="msg.role === 'user' ? 'user-o' : 'service-o'"/>
           </div>
           <div class="message-bubble">
             {{ msg.content }}
@@ -56,7 +83,7 @@
         <!-- AI 正在思考中转圈提示 -->
         <div v-if="thinking" class="message-row assistant">
           <div class="avatar assistant">
-            <van-icon name="service-o" />
+            <van-icon name="service-o"/>
           </div>
           <div class="message-bubble thinking-bubble">
             <van-loading type="spinner" size="16px" color="#969799">
@@ -71,13 +98,13 @@
     <div class="chat-input-bar">
       <div class="input-wrapper">
         <van-field
-          v-model="inputText"
-          class="chat-field"
-          placeholder="输入您的问题..."
-          :border="false"
-          autocomplete="off"
-          :disabled="isReplying"
-          @keyup.enter="handleSend"
+            v-model="inputText"
+            class="chat-field"
+            placeholder="输入您的问题..."
+            :border="false"
+            autocomplete="off"
+            :disabled="isReplying"
+            @keyup.enter="handleSend"
         />
         <!-- 正在回复时显示停止按钮 -->
         <button
@@ -109,17 +136,17 @@
 </template>
 
 <script setup>
-import { nextTick, onActivated, onMounted, ref, watch } from 'vue'
-import { storeToRefs } from 'pinia'
-import { useRouter } from 'vue-router'
-import { showConfirmDialog } from 'vant'
-import { useChatStore } from '../stores/chat'
+import {nextTick, onActivated, onMounted, ref, watch} from 'vue'
+import {storeToRefs} from 'pinia'
+import {useRouter} from 'vue-router'
+import {showConfirmDialog, showToast} from 'vant'
+import {useChatStore} from '../stores/chat'
 
-defineOptions({ name: 'Chat' })
+defineOptions({name: 'Chat'})
 
 const router = useRouter()
 const chatStore = useChatStore()
-const { messages, thinking, isReplying } = storeToRefs(chatStore)
+const {messages, thinking, isReplying} = storeToRefs(chatStore)
 
 // 底部输入框双向绑定的用户输入文本
 const inputText = ref('')
@@ -131,6 +158,13 @@ const faqList = [
   '上海美食推荐',
   '成都三日游攻略',
   '如何选择旅行保险?',
+]
+
+const seasonHotList = [
+  '冬季国内有哪些暖冬旅游城市推荐?',
+  '春节出游怎么规划才能避开人潮?',
+  '带老人和小孩出行有什么实用建议?',
+  '自由行出发前必带物品清单',
 ]
 
 /**
@@ -155,6 +189,13 @@ async function handleClear() {
   } catch {
     // 用户点击取消，不做处理
   }
+}
+
+// 点击顶部导航栏右侧「新对话」按钮，开启新对话
+function handleNewChat() {
+  if (isReplying.value) return
+  chatStore.startNewChat()
+  showToast('已开启新对话')
 }
 
 /**
@@ -195,14 +236,14 @@ async function handleSend() {
 }
 
 watch(
-  () => [
-    messages.value.length,
-    messages.value[messages.value.length - 1]?.content,
-    thinking.value,
-  ],
-  () => {
-    scrollToBottom()
-  }
+    () => [
+      messages.value.length,
+      messages.value[messages.value.length - 1]?.content,
+      thinking.value,
+    ],
+    () => {
+      scrollToBottom()
+    }
 )
 
 onMounted(() => {
@@ -259,9 +300,13 @@ onActivated(() => {
 }
 
 .faq-section {
-  margin-top: 48px;
+  margin-top: 32px;
   width: 100%;
   text-align: center;
+}
+
+.hot-faq-section {
+  margin-top: 22px;
 }
 
 .faq-title {
@@ -397,6 +442,7 @@ onActivated(() => {
   background-color: #4688f1;
   border-color: #4688f1;
 }
+
 .stop-btn {
   flex-shrink: 0;
   width: 34px;
@@ -431,5 +477,13 @@ onActivated(() => {
   height: 7px;
   border-radius: 1.5px;
   background-color: #1d2129;
+}
+.nav-new-chat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 14px;
+  color: #4688f1;
+  cursor: pointer;
 }
 </style>

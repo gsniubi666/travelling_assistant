@@ -41,7 +41,7 @@
       <div class="section-title">我的服务</div>
       <van-cell-group :border="false">
         <van-cell title="我的收藏" icon="star-o" is-link />
-        <van-cell title="历史记录" is-link />
+        <van-cell title="历史记录" to="/history" is-link />
         <van-cell title="设置" is-link />
       </van-cell-group>
     </div>
@@ -94,6 +94,8 @@ import {
 import { uploadFileApi } from '../components/api/file'
 import { getUserInfoApi, updateAvatarApi, logoutApi } from '../components/api/user'
 import { useUserStore } from '../stores/user'
+import { useChatStore } from '../stores/chat'
+const chatStore = useChatStore()
 
 const router = useRouter()
 const userStore = useUserStore()
@@ -180,6 +182,7 @@ async function handleLogout() {
     // 即使后端请求失败，也继续执行 finally 清理前端状态
   } finally {
     userStore.logout()
+    chatStore.resetChat()// 退出登录时彻底重置聊天状态
     showSuccessToast('已退出登录')
   }
 }

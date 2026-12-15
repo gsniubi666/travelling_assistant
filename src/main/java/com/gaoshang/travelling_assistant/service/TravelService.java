@@ -6,12 +6,19 @@ import com.gaoshang.travelling_assistant.utils.LLMutils;
 import com.gaoshang.travelling_assistant.vo.StreamChunkVO;
 import com.gaoshang.travelling_assistant.vo.StreamDoneVO;
 import com.gaoshang.travelling_assistant.vo.StreamErrorVO;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import com.gaoshang.travelling_assistant.vo.TravelRecommendVO;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.util.DigestUtils;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 
@@ -31,6 +38,22 @@ public class TravelService {
     public void init() {
         this.llmUtils = new LLMutils(apiKey, baseUrl, model);
     }
+
+    @Autowired
+    private StringRedisTemplate stringRedisTemplate;
+    @Autowired
+    private ChatHistoryService chatHistoryService;
+
+    private static final Set<String> HOT_FAQ_SET = Set.of(
+            "北京有哪些必去的景点",
+            "上海美食推荐",
+            "成都三日游攻略",
+            "如何选择旅行保险",
+            "冬季国内有哪些暖冬旅游城市推荐",
+            "春节出游怎么规划才能避开人潮",
+            "带老人和小孩出行有什么实用建议",
+            "自由行出发前必带物品清单"
+    );
 
 
     public TravelRecommendVO recommend (String city, Integer days, Double budget) {
@@ -153,8 +176,17 @@ public class TravelService {
                 "请确保JSON格式正确，可以被解析。";
     }
 
-    public SseEmitter chat(String message) {
+    public SseEmitter chat(Long userId, Long sessionId, String message) {
         SseEmitter emitter = new SseEmitter(180000L);
+
+        // 1. 创建新会话或校验已有会话归属权，并先将用户提问写入 MySQL
+        Long realSessionId = chatHistoryService.createOrVerifySession(userId, sessionId, message);
+        chatHistoryService.saveMessage(realSessionId, "user", message);
+
+        // 2. 归一化提问文本，仅对固定的常见问题 / 季节热榜做 Redis 缓存保护
+        String normalized = normalizeQuestion(message);
+        boolean isHotFaq = HOT_FAQ_SET.contains(normalized);
+        String cacheKey = "travel:chat:faq:" + DigestUtils.md5DigestAsHex(normalized.getBytes(StandardCharsets.UTF_8));
 
         // 发送的处理逻辑
         /*
@@ -165,24 +197,61 @@ public class TravelService {
 
         new Thread(() -> {
             try {
-                String systemPrompt = "你是一个友好的旅游助手，请用中文回答用户关于旅游的问题。";
+                // 3. 先把真实 sessionId 推给前端保存  避免后续后端每发一句话都新建一条会话，无法把多轮问答合并成同一条历史记录
+                //前端的 currentSessionId 是由前端自己维护的变量，数据库自增生成了 15 这件事，后端不说，前端是不知道的
+                String metaJson = objectMapper.writeValueAsString(
+                        Map.of("type", "meta", "sessionId", realSessionId)
+                );
+                emitter.send(SseEmitter.event().data(metaJson));
 
-                Consumer<String> callback = content -> {
-                    //只要传给我一段文字 content，我就把它包成 {"type":"chunk","content":"..."} 推给前端
+                String finalAnswer = null;
+
+                // 4. 命中固定热门问题缓存时，分片推送给前端
+                if (isHotFaq) {
                     try {
-                       String json = objectMapper.writeValueAsString(StreamChunkVO.of(content));
-                       emitter.send(SseEmitter.event().data(json));
-                    } catch (Exception e) {
-                        System.out.println("发送消息失败：" + e);
+                        String cachedAnswer = stringRedisTemplate.opsForValue().get(cacheKey);
+                        if (cachedAnswer != null && !cachedAnswer.isBlank()) {
+                            sendCachedChunks(emitter, cachedAnswer);
+                            finalAnswer = cachedAnswer;
+                        }
+                    } catch (Exception cacheEx) {
+                        System.out.println("读取常见问题缓存失败，降级请求大模型：" + cacheEx.getMessage());
                     }
-                };
-                llmUtils.chatStream(systemPrompt, message, callback);
-                // 发送完成
+                }
+
+                // 5. 未命中缓存，正常调用大模型流式接口
+                if (finalAnswer == null) {
+                    String systemPrompt = "你是一个友好的旅游助手，请用中文回答用户关于旅游的问题。";
+                    Consumer<String> callback = content -> {
+                        try {
+                            String json = objectMapper.writeValueAsString(StreamChunkVO.of(content));
+                            emitter.send(SseEmitter.event().data(json));
+                        } catch (Exception e) {
+                            System.out.println("发送消息失败：" + e);
+                        }
+                    };
+                    finalAnswer = llmUtils.chatStream(systemPrompt, message, callback);
+
+                    // 热门问题回写 Redis（缓存 7 天）
+                    if (isHotFaq && finalAnswer != null && !finalAnswer.isBlank()) {
+                        try {
+                            stringRedisTemplate.opsForValue().set(cacheKey, finalAnswer, 7, TimeUnit.DAYS);
+                        } catch (Exception cacheEx) {
+                            System.out.println("写入常见问题缓存失败：" + cacheEx.getMessage());
+                        }
+                    }
+                }
+
+                // 6. 将 AI 完整回复持久化到 MySQL
+                if (finalAnswer != null && !finalAnswer.isBlank()) {
+                    chatHistoryService.saveMessage(realSessionId, "assistant", finalAnswer);
+                }
+
+                // 7. 发送完成事件并关闭连接
                 String doneJson = objectMapper.writeValueAsString(StreamDoneVO.of());
                 emitter.send(SseEmitter.event().data(doneJson));
-                emitter.complete();//连接才正式关闭
-            }
-            catch (Exception e) {
+                emitter.complete();
+            } catch (Exception e) {
                 try {
                     String errorJson = objectMapper.writeValueAsString(StreamErrorVO.of(e.getMessage()));
                     emitter.send(SseEmitter.event().data(errorJson));
@@ -193,5 +262,22 @@ public class TravelService {
             }
         }).start();
         return emitter;
+    }
+
+    private String normalizeQuestion(String message) {
+        if (message == null) {
+            return "";
+        }
+        return message.trim().replaceAll("[？?！!。.]+$", "");
+    }
+    //把 Redis 里缓存的整段文本“切碎”成小片段，按前端能识别的 SSE 格式模拟流式推过去
+    private void sendCachedChunks(SseEmitter emitter, String fullContent) throws Exception {
+        int chunkSize = 12;
+        for (int i = 0; i < fullContent.length(); i += chunkSize) {
+            String chunk = fullContent.substring(i, Math.min(i + chunkSize, fullContent.length()));
+            String json = objectMapper.writeValueAsString(StreamChunkVO.of(chunk));
+            emitter.send(SseEmitter.event().data(json));
+            Thread.sleep(15);
+        }
     }
 }

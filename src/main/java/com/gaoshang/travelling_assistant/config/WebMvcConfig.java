@@ -13,7 +13,10 @@ public class WebMvcConfig implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(loginInterceptor)
-                .addPathPatterns("/api/user/**", "/api/file/**","/api/travel/**","/api/chat/**") // 目前只拦截用户与文件接口，旅游/对话接口先放行方便联调
+                .addPathPatterns("/api/user/**",
+                        "/api/file/**",
+                        "/api/travel/chat",
+                        "/api/chat/**")
                 .excludePathPatterns("/api/user/login", "/api/user/register");
     }
 }

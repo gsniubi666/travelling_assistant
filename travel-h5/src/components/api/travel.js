@@ -10,8 +10,8 @@ export function recommendTravelApi(data) {
 
 // AI 旅游对话（SSE 流式输出）
 export async function chatTravelStreamApi(
-  message,
-  { onChunk, onDone, onError, signal } = {}
+    {sessionId,message},
+    {onMeta, onChunk, onDone, onError, signal } = {}
 ) {
   let finished = false
   const finishOnce = () => {
@@ -35,7 +35,7 @@ export async function chatTravelStreamApi(
     const response = await fetch(`${baseURL}/api/travel/chat`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({sessionId: sessionId || null, message }),
       signal,
     })
 
@@ -44,7 +44,7 @@ export async function chatTravelStreamApi(
       showToast('登录已过期，请重新登录')
       const currentPath = router.currentRoute.value.fullPath
       if (router.currentRoute.value.path !== '/login') {
-        router.replace({ path: '/login', query: { redirect: currentPath } })
+        router.replace({path: '/login', query: {redirect: currentPath}})
       }
       throw new Error('未登录或登录已过期')
     }
@@ -67,7 +67,7 @@ export async function chatTravelStreamApi(
     const reader = response.body.getReader()
     const decoder = new TextDecoder('utf-8')
     let buffer = ''
-
+    //原始文本行 → 提取 data: 后面的内容 → JSON 解析 → 按 payload 类型分发
     const handleLine = (rawLine) => {
       const line = rawLine.trim()
       if (!line || !line.startsWith('data:')) return false
@@ -80,14 +80,18 @@ export async function chatTravelStreamApi(
         if (payload.error) {
           throw new Error(payload.error)
         }
-        if (payload.done === true) {
+        if (payload.done === true) { //流结束了
           finishOnce()
           return true
         }
+        if (payload.type === 'meta' && payload.sessionId !== undefined) {
+          onMeta?.(payload.sessionId) //?.防空保护
+          return false
+        }
         if (
-          payload.type === 'chunk' &&
-          payload.content !== undefined &&
-          payload.content !== null
+            payload.type === 'chunk' &&
+            payload.content !== undefined &&
+            payload.content !== null
         ) {
           onChunk?.(payload.content)
         }
@@ -104,10 +108,10 @@ export async function chatTravelStreamApi(
     }
 
     while (true) {
-      const { done, value } = await reader.read()
+      const {done, value} = await reader.read()
       if (done) break
 
-      buffer += decoder.decode(value, { stream: true })
+      buffer += decoder.decode(value, {stream: true})
       const lines = buffer.split(/\r?\n/)
       buffer = lines.pop() || ''
 
@@ -127,3 +131,17 @@ export async function chatTravelStreamApi(
     onError?.(err instanceof Error ? err : new Error(msg))
   }
 }
+  // 获取当前用户的历史会话列表
+  export function getChatSessionsApi() {
+    return request.get('/api/chat/sessions')
+  }
+
+// 获取指定会话下的消息列表
+  export function getSessionMessagesApi(sessionId) {
+    return request.get(`/api/chat/sessions/${sessionId}/messages`)
+  }
+
+// 删除指定历史会话
+  export function deleteChatSessionApi(sessionId) {
+    return request.delete(`/api/chat/sessions/${sessionId}`)
+  }
