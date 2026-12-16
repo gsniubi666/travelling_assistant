@@ -1,6 +1,7 @@
 import { showToast } from 'vant'
 import router from '../../router'
 import { useUserStore } from '../../stores/user'
+import { useChatStore } from '../../stores/chat'
 import request from '../../utils/request'
 
 // 生成旅游行程推荐
@@ -23,6 +24,7 @@ export async function chatTravelStreamApi(
 
   try {
     const userStore = useUserStore()
+    const chatStore = useChatStore()
     const baseURL = request.defaults.baseURL || ''
     const headers = {
       'Content-Type': 'application/json',
@@ -40,7 +42,9 @@ export async function chatTravelStreamApi(
     })
 
     if (response.status === 401) {
+      // 退出登录后重置聊天状态，防止登录后继续使用旧的 sessionId
       userStore.logout()
+      chatStore.resetChat()
       showToast('登录已过期，请重新登录')
       const currentPath = router.currentRoute.value.fullPath
       if (router.currentRoute.value.path !== '/login') {

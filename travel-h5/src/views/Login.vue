@@ -103,10 +103,12 @@ import { useRoute, useRouter } from 'vue-router'
 import { showSuccessToast } from 'vant'
 import { loginApi, registerApi } from '../components/api/user'
 import { useUserStore } from '../stores/user'
+import { useChatStore } from '../stores/chat'
 
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+const chatStore = useChatStore()
 
 const activeTab = ref('login')
 const submitting = ref(false)
@@ -149,6 +151,8 @@ async function onSubmit() {
     })
     userStore.setAuth(res.token, res.user)
     showSuccessToast('登录成功')
+    // 登录成功后重置聊天状态，防止登录后继续使用旧的 sessionId
+    chatStore.resetChat()
     const redirect = route.query.redirect
     router.replace(typeof redirect === 'string' && redirect ? redirect : '/profile')
   } finally {

@@ -2,6 +2,7 @@ import axios from 'axios'
 import { showToast } from 'vant'
 import router from '../router'
 import { useUserStore } from '../stores/user'
+import {useChatStore} from "../stores/chat.js";
 
 // 开发环境走 Vite 代理（/api -> http://127.0.0.1:8086），避免跨域
 const BASE_URL = import.meta.env.DEV ? '' : 'http://127.0.0.1:8086'
@@ -13,7 +14,10 @@ const request = axios.create({
 
 function handleUnauthorized() {
   const userStore = useUserStore()
+  const chatStore = useChatStore()
   userStore.logout()
+  // 退出登录后重置聊天状态，防止登录后继续使用旧的 sessionId
+  chatStore.resetChat()
   showToast('登录已过期，请重新登录')
 
   const currentPath = router.currentRoute.value.fullPath

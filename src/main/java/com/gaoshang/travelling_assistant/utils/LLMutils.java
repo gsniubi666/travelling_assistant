@@ -111,7 +111,7 @@ public class LLMutils {
                 .addHeader("Accept", "text/event-stream")
                 .post(RequestBody.create(requestBody, MediaType.parse("application/json; charset=utf-8")))
                 .build();
-        // 记录完成的内容
+        // 记录完整的内容
         StringBuilder fullContent = new StringBuilder();
 
         try (Response response = client.newCall(request).execute()) {
