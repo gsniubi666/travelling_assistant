@@ -67,16 +67,39 @@
       <!-- 一问一答消息列表 -->
       <div v-else class="message-list">
         <div
-            v-for="msg in messages"
+            v-for="(msg, index) in messages"
             :key="msg.id"
-            class="message-row"
-            :class="msg.role"
+            class="message-item"
+            @click="shareMode && toggleSelect(msg.id)"
         >
-          <div class="avatar" :class="msg.role">
-            <van-icon :name="msg.role === 'user' ? 'user-o' : 'service-o'"/>
-          </div>
-          <div class="message-bubble">
-            {{ msg.content }}
+          <van-checkbox
+              v-if="shareMode"
+              :model-value="selectedIds.includes(msg.id)"
+              class="share-checkbox"
+              @click.stop="toggleSelect(msg.id)"
+          />
+          <div class="message-row" :class="msg.role">
+            <div class="avatar" :class="msg.role">
+              <van-icon :name="msg.role === 'user' ? 'user-o' : 'service-o'"/>
+            </div>
+            <div class="message-body">
+              <div class="message-bubble">
+                {{ msg.content }}
+              </div>
+              <div
+                  v-if="!shareMode && !(isReplying && index === messages.length - 1 && msg.role === 'assistant')"
+                  class="message-actions"
+              >
+                <span class="action-item" @click.stop="handleCopy(msg.content)">
+                <van-icon name="description"/>
+               复制
+              </span>
+                <span class="action-item" @click.stop="enterShareMode(msg.id)">
+                 <van-icon name="share-o"/>
+                分享
+               </span>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -96,7 +119,28 @@
 
     <!-- 底部输入栏（位于 Tabbar 上方） -->
     <div class="chat-input-bar">
-      <div class="input-wrapper">
+      <!-- 分享勾选底部栏 -->
+      <div v-if="shareMode" class="share-bar">
+        <div class="share-bar-left">
+          <van-button size="small" plain round @click="exitShareMode">
+            取消
+          </van-button>
+          <span class="share-count">已选 {{ selectedIds.length }} 条</span>
+        </div>
+        <van-button
+            type="primary"
+            size="small"
+            round
+            :disabled="selectedIds.length === 0"
+            :loading="sharing"
+            @click="handleCreateShare"
+        >
+          生成分享链接
+        </van-button>
+      </div>
+
+      <!-- 正常输入栏 -->
+      <div v-else class="input-wrapper">
         <van-field
             v-model="inputText"
             class="chat-field"
@@ -141,6 +185,8 @@ import {storeToRefs} from 'pinia'
 import {useRouter} from 'vue-router'
 import {showConfirmDialog, showToast} from 'vant'
 import {useChatStore} from '../stores/chat'
+import {copyText} from '../utils/clipboard'
+import { createShareApi } from '../components/api/travel'
 
 defineOptions({name: 'Chat'})
 
@@ -152,6 +198,12 @@ const {messages, thinking, isReplying} = storeToRefs(chatStore)
 const inputText = ref('')
 // 中间对话内容区的 DOM 容器引用，用于每次发消息/收回复后自动滚到底部
 const chatBodyRef = ref(null)
+// 是否处于分享多选模式（true 时显示消息左侧复选框及底部生成分享栏）
+const shareMode = ref(false)
+// 已勾选准备分享的消息 ID 列表
+const selectedIds = ref([])
+// 是否正在请求生成分享链接（用于按钮 loading 防重提交）
+const sharing = ref(false)
 
 const faqList = [
   '北京有哪些必去的景点?',
@@ -198,6 +250,88 @@ function handleNewChat() {
   showToast('已开启新对话')
 }
 
+/**
+ * 复制单条消息内容到剪贴板并给出结果提示
+ * @param {string} content 待复制的消息文本
+ */
+async function handleCopy(content) {
+  const ok = await copyText(content)
+  showToast(ok ? '已复制到剪贴板' : '复制失败，请手动长按复制')
+}
+
+/**
+ * 进入分享多选模式，并默认勾选当前点击的那条消息
+ * @param {number|string} msgId 当前点击的消息 ID
+ */
+function enterShareMode(msgId) {
+  if (isReplying.value) {
+    showToast('请等待当前回答完成后再分享')
+    return
+  }
+  shareMode.value = true
+  selectedIds.value = [msgId]
+}
+
+/**
+ * 退出分享多选模式并清空已勾选项
+ */
+function exitShareMode() {
+  shareMode.value = false
+  selectedIds.value = []
+}
+
+/**
+ * 切换单条消息的选中状态（已选则移除，未选则加入）
+ * @param {number|string} msgId 消息 ID
+ */
+function toggleSelect(msgId) {
+  const idx = selectedIds.value.indexOf(msgId)
+  if (idx > -1) {
+    selectedIds.value.splice(idx, 1)
+  } else {
+    selectedIds.value.push(msgId)
+  }
+}
+
+/**
+ * 提交勾选的消息列表生成公开分享链接，自动复制后弹窗提示预览
+ */
+async function handleCreateShare() {
+  // 未勾选任何消息或正在提交时直接拦截
+  if (selectedIds.value.length === 0 || sharing.value) return
+
+  // 按消息在聊天框中的原始先后顺序提取快照内容（避免受勾选顺序影响）
+  const selectedMessages = messages.value
+      .filter((m) => selectedIds.value.includes(m.id))
+      .map((m) => ({ role: m.role, content: m.content }))
+
+  sharing.value = true
+  try {
+    // 1. 调用后端保存分享快照，获取 12 位短码 shareKey
+    const shareKey = await createShareApi({ messages: selectedMessages })
+    // 2. 拼接完整的可访问链接并自动写入剪贴板
+    const shareUrl = `${window.location.origin}/share/${shareKey}`
+    await copyText(shareUrl)
+    // 3. 生成成功后退出多选模式，恢复正常聊天界面
+    exitShareMode()
+
+    // 4. 弹窗展示链接，支持直接点击跳转至公开分享页预览
+    try {
+      await showConfirmDialog({
+        title: '分享链接已生成并复制',
+        message: `${shareUrl}\n\n可直接粘贴到浏览器打开查看`,
+        confirmButtonText: '立即查看',
+        cancelButtonText: '关闭',
+      })
+      router.push(`/share/${shareKey}`)
+    } catch {
+      // 用户点击关闭，留在当前对话页
+    }
+  } finally {
+    // 无论成功或失败，最终都释放提交 loading 状态
+    sharing.value = false
+  }
+}
 /**
  * 等待 DOM 更新后，将对话内容区自动滚动到最底部以显示最新消息
  */
@@ -336,9 +470,47 @@ onActivated(() => {
 }
 
 .message-row {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: flex-start;
   gap: 10px;
+}
+.message-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.share-checkbox {
+  flex-shrink: 0;
+  margin-top: 8px;
+}
+
+.message-row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.share-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px;
+}
+
+.share-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.share-count {
+  font-size: 13px;
+  color: #646566;
 }
 
 .message-row.user {
@@ -366,8 +538,19 @@ onActivated(() => {
   color: #ffffff;
 }
 
-.message-bubble {
+.message-body {
   max-width: 74%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.message-row.user .message-body {
+  align-items: flex-end;
+}
+
+.message-bubble {
+  max-width: 100%;
   padding: 10px 14px;
   border-radius: 12px;
   font-size: 14px;
@@ -478,6 +661,7 @@ onActivated(() => {
   border-radius: 1.5px;
   background-color: #1d2129;
 }
+
 .nav-new-chat {
   display: inline-flex;
   align-items: center;
@@ -485,5 +669,26 @@ onActivated(() => {
   font-size: 14px;
   color: #4688f1;
   cursor: pointer;
+}
+
+.message-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 6px;
+  padding: 0 4px;
+}
+
+.action-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: #86909c;
+  cursor: pointer;
+}
+
+.action-item:active {
+  color: #4688f1;
 }
 </style>

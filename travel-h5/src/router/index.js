@@ -33,6 +33,11 @@ const routes = [
         name: 'History',
         meta: { requiresAuth: true },
         component: () => import('../views/History.vue')
+    },
+    {
+        path: '/share/:shareKey',   //冒号：动态占位符--动态路由参数
+        name: 'Share',
+        component: () => import('../views/Share.vue')
     }
 ]
 

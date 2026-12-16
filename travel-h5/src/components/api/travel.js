@@ -145,3 +145,13 @@ export async function chatTravelStreamApi(
   export function deleteChatSessionApi(sessionId) {
     return request.delete(`/api/chat/sessions/${sessionId}`)
   }
+
+// 创建对话分享快照，返回 shareKey 短码
+export function createShareApi(data) {
+  return request.post('/api/chat/share', data)
+}
+
+// 公开查询分享详情（免登录）
+export function getShareDetailApi(shareKey) {
+  return request.get(`/api/share/${shareKey}`)
+}
