@@ -1,6 +1,8 @@
 package com.gaoshang.travelling_assistant.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gaoshang.travelling_assistant.entity.ChatMessage;
+import com.gaoshang.travelling_assistant.entity.ChatSession;
 import jakarta.annotation.PostConstruct;
 import com.gaoshang.travelling_assistant.utils.LLMutils;
 import com.gaoshang.travelling_assistant.vo.StreamChunkVO;
@@ -16,6 +18,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -56,7 +59,7 @@ public class TravelService {
     );
 
 
-    public TravelRecommendVO recommend (String city, Integer days, Double budget) {
+    public TravelRecommendVO recommend(String city, Integer days, Double budget) {
         TravelRecommendVO result = new TravelRecommendVO();
         String prompt = buildTravelPrompt(city, budget, days);
         try {
@@ -183,9 +186,16 @@ public class TravelService {
         Long realSessionId = chatHistoryService.createOrVerifySession(userId, sessionId, message);
         chatHistoryService.saveMessage(realSessionId, "user", message);
 
+        ChatSession currentSession = chatHistoryService.getSessionById(realSessionId);
+        Long lastSummaryMsgId = currentSession != null ? currentSession.getLastSummaryMsgId() : null;
+        // 读取 lastSummaryMsgId 之后的全部未摘要消息（最多 20 条兜底，总字数不超过 8000 字）
+        List<Map<String, String>> contextMessages = chatHistoryService.getContextMessages(realSessionId, lastSummaryMsgId, 20, 8000);
+        boolean isFirstTurn = contextMessages.size() <= 1;
+
         // 2. 归一化提问文本，仅对固定的常见问题 / 季节热榜做 Redis 缓存保护
         String normalized = normalizeQuestion(message);
-        boolean isHotFaq = HOT_FAQ_SET.contains(normalized);
+        //只有当当前会话是首轮提问（没有更早的历史消息）时，才走 HOT_FAQ_SET 的 Redis 固定缓存，防止热点问题缓存造成上下文失去连贯性
+        boolean isHotFaq = isFirstTurn && HOT_FAQ_SET.contains(normalized);
         String cacheKey = "travel:chat:faq:" + DigestUtils.md5DigestAsHex(normalized.getBytes(StandardCharsets.UTF_8));
 
         // 发送的处理逻辑
@@ -222,6 +232,10 @@ public class TravelService {
                 // 5. 未命中缓存，正常调用大模型流式接口
                 if (finalAnswer == null) {
                     String systemPrompt = "你是一个友好的旅游助手，请用中文回答用户关于旅游的问题。";
+                    // 如果该会话已有压缩摘要，拼入 systemPrompt 作为长期记忆
+                    if (currentSession != null && currentSession.getSummary() != null && !currentSession.getSummary().isBlank()) {
+                        systemPrompt += "\n\n【历史对话关键摘要（供参考）】：\n" + currentSession.getSummary();
+                    }
                     Consumer<String> callback = content -> {
                         try {
                             String json = objectMapper.writeValueAsString(StreamChunkVO.of(content));
@@ -230,7 +244,7 @@ public class TravelService {
                             System.out.println("发送消息失败：" + e);
                         }
                     };
-                    finalAnswer = llmUtils.chatStream(systemPrompt, message, callback);
+                    finalAnswer = llmUtils.chatStreamWithHistory(systemPrompt, contextMessages, callback);
 
                     // 热门问题回写 Redis（缓存 7 天）
                     if (isHotFaq && finalAnswer != null && !finalAnswer.isBlank()) {
@@ -245,6 +259,8 @@ public class TravelService {
                 // 6. 将 AI 完整回复持久化到 MySQL
                 if (finalAnswer != null && !finalAnswer.isBlank()) {
                     chatHistoryService.saveMessage(realSessionId, "assistant", finalAnswer);
+                    // 异步检查并压缩滑出窗口的旧消息，不阻塞后续 SSE 完成事件推送
+                    new Thread(() -> compressSummaryIfNeeded(realSessionId)).start();
                 }
 
                 // 7. 发送完成事件并关闭连接
@@ -270,6 +286,7 @@ public class TravelService {
         }
         return message.trim().replaceAll("[？?！!。.]+$", "");
     }
+
     //把 Redis 里缓存的整段文本“切碎”成小片段，按前端能识别的 SSE 格式模拟流式推过去
     private void sendCachedChunks(SseEmitter emitter, String fullContent) throws Exception {
         int chunkSize = 12;
@@ -278,6 +295,50 @@ public class TravelService {
             String json = objectMapper.writeValueAsString(StreamChunkVO.of(chunk));
             emitter.send(SseEmitter.event().data(json));
             Thread.sleep(15);
+        }
+    }
+
+    /**
+     * 增量摘要压缩：当滑出最近 10 条窗口、且尚未摘要的消息达到 6 条（3 轮）时，
+     * 调用大模型将旧摘要与新滑出消息合并浓缩，写回 chat_session.summary
+     */
+    private void compressSummaryIfNeeded(Long sessionId) {
+        try {
+            ChatSession session = chatHistoryService.getSessionById(sessionId);
+            if (session == null) {
+                return;
+            }
+
+            // 查出滑出最近 10 条窗口且尚未被摘要过的消息
+            List<ChatMessage> pending = chatHistoryService.getPendingSummaryMessages(
+                    sessionId, 10, session.getLastSummaryMsgId()
+            );
+            // 攒够 6条（3 轮）再压缩一次，避免每轮都调大模型浪费 token
+            if (pending == null || pending.size() < 6) {
+                return;
+            }
+
+            StringBuilder sb = new StringBuilder();
+            if (session.getSummary() != null && !session.getSummary().isBlank()) {
+                sb.append("【已有摘要】：\n").append(session.getSummary()).append("\n\n");
+            }
+            sb.append("【新增需要合并的早期对话】：\n");
+            for (ChatMessage msg : pending) {
+                String roleName = "user".equals(msg.getRole()) ? "用户" : "助手";
+                sb.append(roleName).append("：").append(msg.getContent()).append("\n");
+            }
+
+            String summarySystemPrompt = "你是一个对话记忆压缩助手。请把【已有摘要】和【新增需要合并的早期对话】合并浓缩为一段不超过200字的客观摘要。"
+                    + "务必保留用户的核心约束与偏好（例如：目的地、天数、预算、同行人群、禁忌或偏好等），去掉寒暄和冗长描述，直接输出摘要文本。";
+
+            String newSummary = llmUtils.chat(summarySystemPrompt, sb.toString());
+            if (newSummary != null && !newSummary.isBlank()) {
+                Long latestMsgId = pending.get(pending.size() - 1).getId();
+                chatHistoryService.updateSummary(sessionId, newSummary.trim(), latestMsgId);
+            }
+        } catch (Exception e) {
+            // 摘要压缩属于后台增强逻辑，失败仅记录日志，不影响主流程
+            System.out.println("增量摘要压缩失败，sessionId=" + sessionId + ", err=" + e.getMessage());
         }
     }
 }

@@ -9,6 +9,10 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -141,6 +145,72 @@ public class LLMutils {
         return fullContent.toString();
     }
 
+    /**
+     * 使用 Jackson ObjectMapper 构造多轮对话请求体，自动处理特殊字符转义
+     */
+    private String buildHistoryRequestBody(String systemPrompt, List<Map<String, String>> historyMessages, Boolean stream) throws IOException {
+        List<Map<String, String>> allMessages = new ArrayList<>();
+        // system 提示词永远放在第 1 条，不参与滑动淘汰
+        if (systemPrompt != null && !systemPrompt.isEmpty()) {
+            allMessages.add(Map.of("role", "system", "content", systemPrompt));
+        }
+        if (historyMessages != null && !historyMessages.isEmpty()) {
+            allMessages.addAll(historyMessages);
+        }
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("model", model);
+        body.put("stream", stream);
+        body.put("messages", allMessages);
+        body.put("temperature", 0.7);
+        return objectMapper.writeValueAsString(body);
+    }
+
+    /**
+     * 支持多轮上下文记忆的流式对话接口
+     *
+     * @param systemPrompt    系统角色设定（置顶）
+     * @param historyMessages 滑动窗口裁剪后的历史消息（含本次最新提问）
+     * @param callback        每收到一小段回复时的实时回调
+     * @return 本次 AI 完整回复文本
+     */
+    public String chatStreamWithHistory(String systemPrompt, List<Map<String, String>> historyMessages, Consumer<String> callback) throws IOException {
+        String requestBody = buildHistoryRequestBody(systemPrompt, historyMessages, true);
+        Request request = new Request.Builder()
+                .url(baseUrl + "/chat/completions")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Authorization", "Bearer " + apiKey)
+                .addHeader("Accept", "text/event-stream")
+                .post(RequestBody.create(requestBody, MediaType.parse("application/json; charset=utf-8")))
+                .build();
+
+        StringBuilder fullContent = new StringBuilder();
+        try (Response response = client.newCall(request).execute()) {
+            if (!response.isSuccessful()) {
+                throw new IOException("LLM调用异常：" + response.code());
+            }
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(response.body().byteStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.startsWith("data: ")) {
+                        String data = line.substring(6);
+                        if ("[DONE]".equals(data)) {
+                            break;
+                        }
+                        String content = parseStreamContent(data);
+                        if (content != null && !content.isEmpty()) {
+                            fullContent.append(content);
+                            if (callback != null) {
+                                callback.accept(content);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return fullContent.toString();
+    }
+
     // 大模型返回对话流数据处理函数
     //流式接口（chatStream）返回的是增量片段，路径是 choices[0].delta.content（delta 就是“增量”的意思）
     private String parseStreamContent(String data) {
@@ -157,4 +227,6 @@ public class LLMutils {
         }
         return null;
     }
+
+
 }
