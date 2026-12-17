@@ -2,8 +2,8 @@ package com.gaoshang.travelling_assistant.utils;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.extern.slf4j.Slf4j;
 import okhttp3.*;
-import okhttp3.internal.http2.Hpack;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
+@Slf4j
 public class LLMutils {
     private String apiKey;
     private String baseUrl;
@@ -46,14 +47,17 @@ public class LLMutils {
                 .addHeader("Authorization", "Bearer " + apiKey)
                 .post(RequestBody.create(requestBody, MediaType.parse("application/json; charset=utf-8")))
                 .build();
+        long startTime = System.currentTimeMillis();
         try (Response response = client.newCall(request).execute()) {
-        if (!response.isSuccessful()) {
+            if (!response.isSuccessful()) {
+                log.error("LLM同步调用失败, model={}, code={}", model, response.code());
                 throw new IOException("LLM调用异常：" + response.code());
             }
-//            System.out.println(response.body().string());
-             String responseBody = response.body().string();
-             return extractContent(responseBody);
+            String responseBody = response.body().string();
+            log.info("LLM同步调用完成, model={}, costMs={}", model, System.currentTimeMillis() - startTime);
+            return extractContent(responseBody);
         } catch (IOException e) {
+            log.error("LLM同步调用IO异常, model={}, err={}", model, e.getMessage(), e);
             throw new RuntimeException(e);
         }
     }
@@ -184,9 +188,11 @@ public class LLMutils {
                 .post(RequestBody.create(requestBody, MediaType.parse("application/json; charset=utf-8")))
                 .build();
 
+        long startTime = System.currentTimeMillis();
         StringBuilder fullContent = new StringBuilder();
         try (Response response = client.newCall(request).execute()) {
             if (!response.isSuccessful()) {
+                log.error("LLM流式调用失败, model={}, code={}", model, response.code());
                 throw new IOException("LLM调用异常：" + response.code());
             }
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(response.body().byteStream(), StandardCharsets.UTF_8))) {
@@ -208,6 +214,8 @@ public class LLMutils {
                 }
             }
         }
+        log.info("LLM多轮流式调用完成, model={}, historySize={}, replyLength={}, costMs={}",
+                model, historyMessages == null ? 0 : historyMessages.size(), fullContent.length(), System.currentTimeMillis() - startTime);
         return fullContent.toString();
     }
 
@@ -223,7 +231,7 @@ public class LLMutils {
                 return delta.path("content").asText("");
             }
         } catch (Exception e) {
-            System.out.println("解析流式数据失败: {}" + e.getMessage());
+            log.warn("解析流式数据失败, err={}", e.getMessage());
         }
         return null;
     }

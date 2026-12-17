@@ -4,6 +4,7 @@ import com.gaoshang.travelling_assistant.utils.JwtUtil;
 import com.gaoshang.travelling_assistant.utils.ThreadLocalUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -13,6 +14,7 @@ import org.springframework.web.servlet.HandlerInterceptor;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+@Slf4j
 @Component
 public class LoginInterceptor implements HandlerInterceptor {
     @Autowired
@@ -44,6 +46,7 @@ public class LoginInterceptor implements HandlerInterceptor {
             //放行
             return true;
         } catch (Exception e) {
+            log.warn("请求未授权或Token已失效, uri={}, reason={}", request.getRequestURI(), e.getMessage());
             //http响应状态码为401
             response.setStatus(401);
             //不放行

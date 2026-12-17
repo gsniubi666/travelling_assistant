@@ -8,6 +8,8 @@ import com.gaoshang.travelling_assistant.utils.LLMutils;
 import com.gaoshang.travelling_assistant.vo.StreamChunkVO;
 import com.gaoshang.travelling_assistant.vo.StreamDoneVO;
 import com.gaoshang.travelling_assistant.vo.StreamErrorVO;
+import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import com.gaoshang.travelling_assistant.vo.TravelRecommendVO;
@@ -21,10 +23,13 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 
+@Slf4j
 @Service
 public class TravelService {
     @Value("${llm.api-key}")
@@ -46,6 +51,12 @@ public class TravelService {
     private StringRedisTemplate stringRedisTemplate;
     @Autowired
     private ChatHistoryService chatHistoryService;
+
+    @Resource(name = "chatExecutor")
+    private ThreadPoolExecutor chatExecutor;
+
+    @Resource(name = "summaryExecutor")
+    private ThreadPoolExecutor summaryExecutor;
 
     private static final Set<String> HOT_FAQ_SET = Set.of(
             "北京有哪些必去的景点",
@@ -204,79 +215,90 @@ public class TravelService {
         2.避免占死Tomcat请求线程：Tomcat 用来接收 HTTP 请求的线程池大小是有限的。把耗时的“等大模型 + 读流”放到异步子线程里，
             Tomcat主线程把 emitter 返回后就立刻被释放去处理别人的请求了，不会因为几十个用户同时聊天就把服务器线程耗尽
          */
-
-        new Thread(() -> {
-            try {
-                // 3. 先把真实 sessionId 推给前端保存  避免后续后端每发一句话都新建一条会话，无法把多轮问答合并成同一条历史记录
-                //前端的 currentSessionId 是由前端自己维护的变量，数据库自增生成了 15 这件事，后端不说，前端是不知道的
-                String metaJson = objectMapper.writeValueAsString(
-                        Map.of("type", "meta", "sessionId", realSessionId)
-                );
-                emitter.send(SseEmitter.event().data(metaJson));
-
-                String finalAnswer = null;
-
-                // 4. 命中固定热门问题缓存时，分片推送给前端
-                if (isHotFaq) {
-                    try {
-                        String cachedAnswer = stringRedisTemplate.opsForValue().get(cacheKey);
-                        if (cachedAnswer != null && !cachedAnswer.isBlank()) {
-                            sendCachedChunks(emitter, cachedAnswer);
-                            finalAnswer = cachedAnswer;
-                        }
-                    } catch (Exception cacheEx) {
-                        System.out.println("读取常见问题缓存失败，降级请求大模型：" + cacheEx.getMessage());
-                    }
-                }
-
-                // 5. 未命中缓存，正常调用大模型流式接口
-                if (finalAnswer == null) {
-                    String systemPrompt = "你是一个友好的旅游助手，请用中文回答用户关于旅游的问题。";
-                    // 如果该会话已有压缩摘要，拼入 systemPrompt 作为长期记忆
-                    if (currentSession != null && currentSession.getSummary() != null && !currentSession.getSummary().isBlank()) {
-                        systemPrompt += "\n\n【历史对话关键摘要（供参考）】：\n" + currentSession.getSummary();
-                    }
-                    Consumer<String> callback = content -> {
-                        try {
-                            String json = objectMapper.writeValueAsString(StreamChunkVO.of(content));
-                            emitter.send(SseEmitter.event().data(json));
-                        } catch (Exception e) {
-                            System.out.println("发送消息失败：" + e);
-                        }
-                    };
-                    finalAnswer = llmUtils.chatStreamWithHistory(systemPrompt, contextMessages, callback);
-
-                    // 热门问题回写 Redis（缓存 7 天）
-                    if (isHotFaq && finalAnswer != null && !finalAnswer.isBlank()) {
-                        try {
-                            stringRedisTemplate.opsForValue().set(cacheKey, finalAnswer, 7, TimeUnit.DAYS);
-                        } catch (Exception cacheEx) {
-                            System.out.println("写入常见问题缓存失败：" + cacheEx.getMessage());
-                        }
-                    }
-                }
-
-                // 6. 将 AI 完整回复持久化到 MySQL
-                if (finalAnswer != null && !finalAnswer.isBlank()) {
-                    chatHistoryService.saveMessage(realSessionId, "assistant", finalAnswer);
-                    // 异步检查并压缩滑出窗口的旧消息，不阻塞后续 SSE 完成事件推送
-                    new Thread(() -> compressSummaryIfNeeded(realSessionId)).start();
-                }
-
-                // 7. 发送完成事件并关闭连接
-                String doneJson = objectMapper.writeValueAsString(StreamDoneVO.of());
-                emitter.send(SseEmitter.event().data(doneJson));
-                emitter.complete();
-            } catch (Exception e) {
+        try {
+            chatExecutor.execute(() -> {
                 try {
-                    String errorJson = objectMapper.writeValueAsString(StreamErrorVO.of(e.getMessage()));
-                    emitter.send(SseEmitter.event().data(errorJson));
-                } catch (Exception e1) {
-                    System.out.println("发送错误消息失败：" + e1);
+                    // 3. 先把真实 sessionId 推给前端保存  避免后续后端每发一句话都新建一条会话，无法把多轮问答合并成同一条历史记录
+                    //前端的 currentSessionId 是由前端自己维护的变量，数据库自增生成了 15 这件事，后端不说，前端是不知道的
+                    String metaJson = objectMapper.writeValueAsString(
+                            Map.of("type", "meta", "sessionId", realSessionId)
+                    );
+                    emitter.send(SseEmitter.event().data(metaJson));
+
+                    String finalAnswer = null;
+
+                    // 4. 命中固定热门问题缓存时，分片推送给前端
+                    if (isHotFaq) {
+                        try {
+                            String cachedAnswer = stringRedisTemplate.opsForValue().get(cacheKey);
+                            if (cachedAnswer != null && !cachedAnswer.isBlank()) {
+                                sendCachedChunks(emitter, cachedAnswer);
+                                finalAnswer = cachedAnswer;
+                            }
+                        } catch (Exception cacheEx) {
+                            log.warn("读取常见问题缓存失败，降级请求大模型, cacheKey={}, err={}", cacheKey, cacheEx.getMessage());
+                        }
+                    }
+
+                    // 5. 未命中缓存，正常调用大模型流式接口
+                    if (finalAnswer == null) {
+                        String systemPrompt = "你是一个友好的旅游助手，请用中文回答用户关于旅游的问题。";
+                        // 如果该会话已有压缩摘要，拼入 systemPrompt 作为长期记忆
+                        if (currentSession != null && currentSession.getSummary() != null && !currentSession.getSummary().isBlank()) {
+                            systemPrompt += "\n\n【历史对话关键摘要（供参考）】：\n" + currentSession.getSummary();
+                        }
+                        Consumer<String> callback = content -> {
+                            try {
+                                String json = objectMapper.writeValueAsString(StreamChunkVO.of(content));
+                                emitter.send(SseEmitter.event().data(json));
+                            } catch (Exception e) {
+                                log.warn("SSE推送消息片段失败, sessionId={}, err={}", realSessionId, e.getMessage());
+                            }
+                        };
+                        finalAnswer = llmUtils.chatStreamWithHistory(systemPrompt, contextMessages, callback);
+
+                        // 热门问题回写 Redis（缓存 7 天）
+                        if (isHotFaq && finalAnswer != null && !finalAnswer.isBlank()) {
+                            try {
+                                stringRedisTemplate.opsForValue().set(cacheKey, finalAnswer, 7, TimeUnit.DAYS);
+                            } catch (Exception cacheEx) {
+                                log.warn("写入常见问题缓存失败, cacheKey={}, err={}", cacheKey, cacheEx.getMessage());
+                            }
+                        }
+                    }
+
+                    // 6. 将 AI 完整回复持久化到 MySQL
+                    if (finalAnswer != null && !finalAnswer.isBlank()) {
+                        chatHistoryService.saveMessage(realSessionId, "assistant", finalAnswer);
+                        // 异步检查并压缩滑出窗口的旧消息，不阻塞后续 SSE 完成事件推送
+                        //DiscardPolicy，队列满时会自动静默丢弃，不会抛出异常影响主对话
+                        summaryExecutor.execute(() -> compressSummaryIfNeeded(realSessionId));
+                    }
+
+                    // 7. 发送完成事件并关闭连接
+                    String doneJson = objectMapper.writeValueAsString(StreamDoneVO.of());
+                    emitter.send(SseEmitter.event().data(doneJson));
+                    emitter.complete();
+                } catch (Exception e) {
+                    try {
+                        String errorJson = objectMapper.writeValueAsString(StreamErrorVO.of(e.getMessage()));
+                        emitter.send(SseEmitter.event().data(errorJson));
+                    } catch (Exception e1) {
+                        log.warn("SSE推送错误消息失败, sessionId={}, err={}", realSessionId, e1.getMessage());
+                    }
+                    emitter.completeWithError(e);
                 }
-                emitter.completeWithError(e);
+            });
+        } catch (RejectedExecutionException ex) {
+            log.warn("对话线程池已满，拒绝请求, userId={}, sessionId={}", userId, realSessionId);
+            try {
+                String errorJson = objectMapper.writeValueAsString(StreamErrorVO.of("当前咨询人数过多，请稍后再试"));
+                emitter.send(SseEmitter.event().data(errorJson));
+                emitter.complete();
+            } catch (Exception ignored) {
+                emitter.completeWithError(ex);
             }
-        }).start();
+        }
         return emitter;
     }
 
@@ -335,10 +357,12 @@ public class TravelService {
             if (newSummary != null && !newSummary.isBlank()) {
                 Long latestMsgId = pending.get(pending.size() - 1).getId();
                 chatHistoryService.updateSummary(sessionId, newSummary.trim(), latestMsgId);
+                log.info("增量摘要压缩完成, sessionId={}, compressedCount={}, latestMsgId={}",
+                        sessionId, pending.size(), latestMsgId);
             }
         } catch (Exception e) {
             // 摘要压缩属于后台增强逻辑，失败仅记录日志，不影响主流程
-            System.out.println("增量摘要压缩失败，sessionId=" + sessionId + ", err=" + e.getMessage());
+            log.error("增量摘要压缩失败, sessionId={}, err={}", sessionId, e.getMessage(), e);
         }
     }
 }
