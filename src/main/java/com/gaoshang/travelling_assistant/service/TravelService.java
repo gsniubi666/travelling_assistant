@@ -200,7 +200,7 @@ public class TravelService {
         ChatSession currentSession = chatHistoryService.getSessionById(realSessionId);
         Long lastSummaryMsgId = currentSession != null ? currentSession.getLastSummaryMsgId() : null;
         // 读取 lastSummaryMsgId 之后的全部未摘要消息（最多 20 条兜底，总字数不超过 8000 字）
-        List<Map<String, String>> contextMessages = chatHistoryService.getContextMessages(realSessionId, lastSummaryMsgId, 20, 8000);
+        List<Map<String, String>> contextMessages = chatHistoryService.getContextMessages(realSessionId, lastSummaryMsgId, 20, 15000);
         boolean isFirstTurn = contextMessages.size() <= 1;
 
         // 2. 归一化提问文本，仅对固定的常见问题 / 季节热榜做 Redis 缓存保护
@@ -216,6 +216,7 @@ public class TravelService {
             Tomcat主线程把 emitter 返回后就立刻被释放去处理别人的请求了，不会因为几十个用户同时聊天就把服务器线程耗尽
          */
         try {
+            //把这个 Runnable 塞进线程池队列，有空闲线程就跑，没有就排队
             chatExecutor.execute(() -> {
                 try {
                     // 3. 先把真实 sessionId 推给前端保存  避免后续后端每发一句话都新建一条会话，无法把多轮问答合并成同一条历史记录

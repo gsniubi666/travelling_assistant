@@ -123,7 +123,7 @@ public class ChatHistoryService {
                         .last("LIMIT " + maxCount)
         );
 
-        // 2. 从最新一条往回累加字数，做字符上限截断（第 0 条当前提问无条件保留）
+        // 2. 从最新一条往回累加字数，做字符上限截断（第 0 条当前提问无条件保留 ）
         List<Map<String, String>> window = new ArrayList<>();
         int totalChars = 0;
         for (int i = 0; i < descList.size(); i++) {
