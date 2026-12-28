@@ -44,7 +44,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
          *  1. 把传进来的字符串参数转成数字（ARGV 里的东西默认都是字符串）
          * local key = KEYS[1]
          * local now = tonumber(ARGV[1])
-         * local windowMs = tonumber(ARGV[2])
+         * local windowMs = tonumber(ARGV[2] )
          * local maxCount = tonumber(ARGV[3])
          * local member = ARGV[4]
          *
