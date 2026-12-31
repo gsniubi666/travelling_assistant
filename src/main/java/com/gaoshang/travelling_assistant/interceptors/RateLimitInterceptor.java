@@ -45,7 +45,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
          * local key = KEYS[1]
          * local now = tonumber(ARGV[1])
          * local windowMs = tonumber(ARGV[2])
-         * local maxCount = tonumber(ARGV[3] )
+         * local maxCount = tonumber(ARGV[3])
          * local member = ARGV[4]
          *
          * 2. ZREMRANGEBYSCORE：按分数区间删除元素
